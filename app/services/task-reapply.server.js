@@ -266,7 +266,7 @@ export async function executeAutoReapplyTask(admin, task) {
     await persistTaskAuditLogs([...auditLogs, ...marketAuditLogs]);
     const nextCreditState = await consumeBillingCredits(
       shop,
-      marketResult.updatedCount || marketResult.totalPriceChanges || 0,
+      marketResult.totalPriceChanges || 0,
     );
 
     return {
@@ -316,15 +316,17 @@ export async function executeAutoReapplyTask(admin, task) {
   const variantResults = await applyVariantUpdates(admin, productVariantUpdates);
   const inventoryResults = await applyInventoryUpdates(admin, inventoryUpdates);
   await persistTaskAuditLogs(auditLogs);
+  const totalPriceChanges =
+    countVariantUpdateChanges(productVariantUpdates) + inventoryResults.updatedCount;
   const nextCreditState = await consumeBillingCredits(
     shop,
-    variantResults.updatedCount || productVariantUpdates.length,
+    totalPriceChanges,
   );
 
   return {
     ok: variantResults.errors.length === 0 && inventoryResults.errors.length === 0,
     analyzedVariants: variants.length,
-    totalPriceChanges: productVariantUpdates.length,
+    totalPriceChanges,
     updatedVariants: variantResults.updatedCount,
     remainingCredits: nextCreditState.credits,
     updatedInventoryItems: inventoryResults.updatedCount,
@@ -335,6 +337,15 @@ export async function executeAutoReapplyTask(admin, task) {
       productVariantUpdates.length,
     errors: [...variantResults.errors, ...inventoryResults.errors],
   };
+}
+
+function countVariantUpdateChanges(updates) {
+  return updates.reduce(
+    (sum, update) =>
+      sum +
+      Object.keys(update?.variant || {}).filter((key) => key !== "id").length,
+    0,
+  );
 }
 
 async function shopifyGraphql(admin, query, variables = {}) {

@@ -3,6 +3,7 @@ import { FREE_PLAN_NAME, formatPlanCredits, getPlanCreditAmount } from "./pricin
 
 export const BILLING_PLAN_SETTING_KEY = "billing.plan";
 export const BILLING_CREDITS_SETTING_KEY = "billing.credits";
+export const BILLING_CREDITS_USED_SETTING_KEY = "billing.credits.used_changes";
 
 export async function getSavedBillingPlan(shop) {
   if (!shop) {
@@ -183,6 +184,8 @@ export async function consumeBillingCredits(shop, changeCount) {
     const currentCredits = creditsSetting?.value ?? 0;
 
     if (String(currentCredits).toLowerCase() === "unlimited") {
+      await incrementUsedChanges(tx, shop, amount);
+
       return {
         hasCredits: true,
         isUnlimited: true,
@@ -210,6 +213,7 @@ export async function consumeBillingCredits(shop, changeCount) {
         value: nextCredits,
       },
     });
+    await incrementUsedChanges(tx, shop, amount);
 
     return {
       hasCredits: nextCredits > 0,
@@ -218,6 +222,62 @@ export async function consumeBillingCredits(shop, changeCount) {
       formattedCredits: getFormattedBillingCredits(nextCredits),
       consumed: amount,
     };
+  });
+}
+
+export async function reconcileBillingCreditsWithTotalChanges(shop, totalChanges) {
+  const total = Math.max(0, Math.trunc(Number(totalChanges) || 0));
+
+  if (!shop || total <= 0) {
+    return getBillingCreditState(shop);
+  }
+
+  const usedSetting = await db.priceEditorSetting.findUnique({
+    where: {
+      shop_key: {
+        shop,
+        key: BILLING_CREDITS_USED_SETTING_KEY,
+      },
+    },
+    select: { value: true },
+  });
+  const used = Math.max(0, Math.trunc(Number(usedSetting?.value) || 0));
+  const delta = Math.max(0, total - used);
+
+  if (!delta) {
+    return getBillingCreditState(shop);
+  }
+
+  return consumeBillingCredits(shop, delta);
+}
+
+async function incrementUsedChanges(tx, shop, amount) {
+  const usedSetting = await tx.priceEditorSetting.findUnique({
+    where: {
+      shop_key: {
+        shop,
+        key: BILLING_CREDITS_USED_SETTING_KEY,
+      },
+    },
+    select: { value: true },
+  });
+  const nextUsed = Math.max(0, Number(usedSetting?.value) || 0) + amount;
+
+  await tx.priceEditorSetting.upsert({
+    where: {
+      shop_key: {
+        shop,
+        key: BILLING_CREDITS_USED_SETTING_KEY,
+      },
+    },
+    create: {
+      shop,
+      key: BILLING_CREDITS_USED_SETTING_KEY,
+      value: nextUsed,
+    },
+    update: {
+      value: nextUsed,
+    },
   });
 }
 

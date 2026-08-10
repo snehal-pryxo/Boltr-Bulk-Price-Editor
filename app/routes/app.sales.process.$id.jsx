@@ -155,7 +155,7 @@ async function processSale(request, params) {
     const completedStatus = execution.ok ? SALE_STATUS.COMPLETED : SALE_STATUS.FAILED;
     const nextCreditState = await consumeBillingCredits(
       session.shop,
-      execution.updatedVariants || execution.variantUpdates || 0,
+      execution.totalPriceChanges || 0,
     );
 
     await db.sale.updateMany({

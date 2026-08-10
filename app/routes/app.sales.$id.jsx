@@ -50,6 +50,10 @@ import {
 } from "../lib/product-reports";
 import { commitFlashSession, getFlashSession } from "../lib/flash.server";
 import { withShopifyEmbeddedParams } from "../lib/shopify-embedded-url";
+import {
+  consumeBillingCredits,
+  getBillingCreditState,
+} from "../lib/billing-plan.server";
 import NewSalePage, {
   action as newSaleAction,
   loader as newSaleLoader,
@@ -191,6 +195,18 @@ export const action = async ({ request, params }) => {
       );
     }
 
+    const creditState = await getBillingCreditState(session.shop);
+    if (!creditState.hasCredits) {
+      return json(
+        {
+          ok: false,
+          message:
+            "Your credits are exhausted. Upgrade your plan to continue making product price changes.",
+        },
+        { status: 402 },
+      );
+    }
+
     await db.sale.updateMany({
       where: { id: sale.id, shop: session.shop },
       data: {
@@ -205,6 +221,10 @@ export const action = async ({ request, params }) => {
 
     const tracked = await executeSaleConditionChangeRecord(admin, sale);
     const checkedAt = new Date().toISOString();
+    const nextCreditState = await consumeBillingCredits(
+      session.shop,
+      tracked.totalPriceChanges || 0,
+    );
 
     await db.sale.updateMany({
       where: { id: sale.id, shop: session.shop },
@@ -223,6 +243,8 @@ export const action = async ({ request, params }) => {
             ok: tracked.ok,
             analyzedVariants: tracked.analyzedVariants,
             addedVariants: tracked.addedVariants,
+            totalPriceChanges: tracked.totalPriceChanges || 0,
+            remainingCredits: nextCreditState.credits,
             removedVariants: tracked.removedVariants,
             taggedProducts: tracked.taggedProducts,
             errors: tracked.errors,

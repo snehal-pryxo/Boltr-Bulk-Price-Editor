@@ -410,7 +410,7 @@ async function runSaleExecution(admin, saleId, shop) {
     const completedStatus = execution.ok ? SALE_STATUS.COMPLETED : SALE_STATUS.FAILED;
     const creditState = await consumeBillingCredits(
       shop,
-      execution.updatedVariants || execution.variantUpdates || 0,
+      execution.totalPriceChanges || 0,
     );
 
     await db.sale.updateMany({

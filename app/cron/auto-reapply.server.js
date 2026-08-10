@@ -455,6 +455,8 @@ async function executeTask(
     );
     const errors = [...variantResults.errors, ...inventoryResults.errors];
     await persistTaskAuditLogs(auditLogs);
+    const totalPriceChanges =
+      countVariantUpdateChanges(productVariantUpdates) + inventoryResults.updatedCount;
 
     return {
       ok: errors.length === 0,
@@ -463,7 +465,7 @@ async function executeTask(
       inventoryUpdates: inventoryUpdates.length,
       updatedVariants: variantResults.updatedCount,
       updatedInventoryItems: inventoryResults.updatedCount,
-      totalPriceChanges: productVariantUpdates.length,
+      totalPriceChanges,
       skippedVariants:
         targetVariants.length - variants.length + variants.length - productVariantUpdates.length,
       skippedProducts: countSkippedProducts(skippedLogs),
@@ -482,6 +484,15 @@ async function executeTask(
       totalPriceChanges: 0,
     };
   }
+}
+
+function countVariantUpdateChanges(updates) {
+  return updates.reduce(
+    (sum, update) =>
+      sum +
+      Object.keys(update?.variant || {}).filter((key) => key !== "id").length,
+    0,
+  );
 }
 
 function countProductUpdateSteps(updates) {
@@ -1565,7 +1576,7 @@ async function runSingleAutoReapplyTask(task) {
     });
     const nextCreditState = await consumeBillingCredits(
       task.shop,
-      execution?.updatedVariants || execution?.totalPriceChanges || 0,
+      execution?.totalPriceChanges || 0,
     );
 
     const finishedAt = await markAutoReapplyFinished(
@@ -1736,7 +1747,7 @@ async function runScheduledTaskStart(task) {
     const executionOk = execution?.ok !== false;
     const nextCreditState = await consumeBillingCredits(
       task.shop,
-      execution?.updatedVariants || execution?.totalPriceChanges || 0,
+      execution?.totalPriceChanges || 0,
     );
 
     await db.task.updateMany({
