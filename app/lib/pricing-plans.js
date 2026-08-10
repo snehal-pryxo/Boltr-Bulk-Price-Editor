@@ -1,10 +1,10 @@
 export const PRICING_PLANS = {
-  basicMonthly: "Basic Monthly",
-  standardMonthly: "Standard Monthly",
-  unlimitedMonthly: "Unlimited Monthly",
-  basicYearly: "Basic Yearly",
-  standardYearly: "Standard Yearly",
-  unlimitedYearly: "Unlimited Yearly",
+  basicMonthly: "Marchant Billing Charge - Basic Monthly",
+  standardMonthly: "Marchant Billing Charge - Standard Monthly",
+  unlimitedMonthly: "Marchant Billing Charge - Unlimited Monthly",
+  basicYearly: "Marchant Billing Charge - Basic Yearly",
+  standardYearly: "Marchant Billing Charge - Standard Yearly",
+  unlimitedYearly: "Marchant Billing Charge - Unlimited Yearly",
 };
 
 export const ALL_PRICING_PLAN_KEYS = Object.values(PRICING_PLANS);

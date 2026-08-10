@@ -27,6 +27,8 @@ import { authenticate } from "../shopify.server";
 import { ALL_PRICING_PLAN_KEYS, FREE_PLAN_NAME, PLAN_TIERS } from "../lib/pricing-plans";
 import { activateBillingPlan, getSavedBillingPlan } from "../lib/billing-plan.server";
 
+const BILLING_IS_TEST = false;
+
 export async function loader({ request }) {
   const { billing, session } = await authenticate.admin(request);
   const url = new URL(request.url);
@@ -34,6 +36,7 @@ export async function loader({ request }) {
   const requestedPlan = url.searchParams.get("billing_plan") || "";
   const billingCheck = await billing.check({
     plans: ALL_PRICING_PLAN_KEYS,
+    isTest: BILLING_IS_TEST,
   });
   const savedBillingPlan = await getSavedBillingPlan(session.shop);
   const activeSubscription = billingCheck.appSubscriptions?.[0] || null;
@@ -72,12 +75,14 @@ export async function action({ request }) {
     try {
       const billingCheck = await billing.check({
         plans: ALL_PRICING_PLAN_KEYS,
+        isTest: BILLING_IS_TEST,
       });
 
       await Promise.all(
         (billingCheck.appSubscriptions || []).map((subscription) =>
           billing.cancel({
             subscriptionId: subscription.id,
+            isTest: BILLING_IS_TEST,
             prorate: true,
           }),
         ),
@@ -112,6 +117,7 @@ export async function action({ request }) {
   try {
     return await billing.request({
       plan,
+      isTest: BILLING_IS_TEST,
       returnUrl,
     });
   } catch (error) {
