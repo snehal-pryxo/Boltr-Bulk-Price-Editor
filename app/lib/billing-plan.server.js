@@ -106,6 +106,38 @@ export async function activateBillingPlan(shop, plan) {
   });
 }
 
+export async function ensureBillingCreditsForSavedPlan(shop, plan) {
+  if (!shop || !plan) {
+    return 0;
+  }
+
+  const existingCredits = await db.priceEditorSetting.findUnique({
+    where: {
+      shop_key: {
+        shop,
+        key: BILLING_CREDITS_SETTING_KEY,
+      },
+    },
+    select: { value: true },
+  });
+
+  if (existingCredits) {
+    return existingCredits.value;
+  }
+
+  const startingCredits = getPlanCreditAmount(plan);
+
+  await db.priceEditorSetting.create({
+    data: {
+      shop,
+      key: BILLING_CREDITS_SETTING_KEY,
+      value: startingCredits,
+    },
+  });
+
+  return startingCredits;
+}
+
 export function getFormattedBillingCredits(settingValue) {
   return formatPlanCredits(settingValue ?? 0);
 }

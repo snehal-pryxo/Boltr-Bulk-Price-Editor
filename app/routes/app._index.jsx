@@ -33,6 +33,7 @@ import { findPlanTier, FREE_PLAN_NAME } from "../lib/pricing-plans";
 import {
   BILLING_CREDITS_SETTING_KEY,
   BILLING_PLAN_SETTING_KEY,
+  ensureBillingCreditsForSavedPlan,
   getFormattedBillingCredits,
 } from "../lib/billing-plan.server";
 import { withShopifyEmbeddedParams } from "../lib/shopify-embedded-url";
@@ -522,13 +523,19 @@ export const loader = async ({ request }) => {
     }),
   ]);
 
+  const billingCredits =
+    billingCreditsSetting?.value ??
+    (billingPlanSetting?.value
+      ? await ensureBillingCreditsForSavedPlan(session.shop, billingPlanSetting.value)
+      : 0);
+
   return json({
     overviewStats: buildOverviewStats(tasks, sales, taskAuditLogs, taskAuditLogCount),
     taskStats: buildStats(taskStatDefinitions, tasks, taskMatchesStatus),
     saleStats: buildStats(saleStatDefinitions, sales, saleMatchesStatus),
     billingPlan: getBillingPlanSummary(
       billingPlanSetting?.value,
-      billingCreditsSetting?.value,
+      billingCredits,
     ),
   });
 };
