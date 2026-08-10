@@ -32,10 +32,8 @@ export async function loader({ request }) {
   const url = new URL(request.url);
   const hasBillingReturn = url.searchParams.get("billing_return") === "1";
   const requestedPlan = url.searchParams.get("billing_plan") || "";
-  const billingTestMode = isBillingTestMode();
   const billingCheck = await billing.check({
     plans: ALL_PRICING_PLAN_KEYS,
-    isTest: billingTestMode,
   });
   const savedBillingPlan = await getSavedBillingPlan(session.shop);
   const activeSubscription = billingCheck.appSubscriptions?.[0] || null;
@@ -59,7 +57,6 @@ export async function loader({ request }) {
   return json({
     activePlan,
     billingStatus,
-    billingTestMode,
     hasActivePayment,
     hasSelectedPlan,
   });
@@ -75,14 +72,12 @@ export async function action({ request }) {
     try {
       const billingCheck = await billing.check({
         plans: ALL_PRICING_PLAN_KEYS,
-        isTest: isBillingTestMode(),
       });
 
       await Promise.all(
         (billingCheck.appSubscriptions || []).map((subscription) =>
           billing.cancel({
             subscriptionId: subscription.id,
-            isTest: isBillingTestMode(),
             prorate: true,
           }),
         ),
@@ -117,7 +112,6 @@ export async function action({ request }) {
   try {
     return await billing.request({
       plan,
-      isTest: isBillingTestMode(),
       returnUrl,
     });
   } catch (error) {
@@ -140,14 +134,6 @@ export async function action({ request }) {
       { status: 500 },
     );
   }
-}
-
-function isBillingTestMode() {
-  if (process.env.SHOPIFY_BILLING_TEST) {
-    return process.env.SHOPIFY_BILLING_TEST !== "false";
-  }
-
-  return true;
 }
 
 function getBillingReturnUrl(shop, plan) {
@@ -317,7 +303,7 @@ function Check({ children }) {
 }
 
 export default function PricingPage() {
-  const { activePlan, billingStatus, billingTestMode, hasActivePayment, hasSelectedPlan } =
+  const { activePlan, billingStatus, hasActivePayment, hasSelectedPlan } =
     useLoaderData();
   const actionData = useActionData();
   const navigate = useNavigate();
@@ -348,7 +334,7 @@ export default function PricingPage() {
   return (
     <>
       <TitleBar title="Boltr Bulk Price Editor" />
-      <Page title="Manage your plan" fullWidth>
+      <Page title="Marchants Billing" fullWidth>
         <Layout>
           <Layout.Section>
             <BlockStack gap="600">
@@ -362,12 +348,6 @@ export default function PricingPage() {
                 <Banner tone={actionData.ok ? "success" : "critical"}>
                   <Text as="p">{actionData.message}</Text>
                 </Banner>
-              ) : null}
-
-              {billingTestMode ? (
-                <InlineStack align="center">
-                  <Badge tone="attention">Shopify billing test mode</Badge>
-                </InlineStack>
               ) : null}
 
               <InlineStack align="center">
