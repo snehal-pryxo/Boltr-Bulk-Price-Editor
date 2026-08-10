@@ -8,6 +8,10 @@ import {
   normalizeSaleStatus,
   SALE_STATUS,
 } from "../lib/sale-status";
+import {
+  consumeBillingCredits,
+  getBillingCreditState,
+} from "../lib/billing-plan.server";
 
 export const loader = async ({ request, params }) => processSale(request, params);
 export const action = async ({ request, params }) => processSale(request, params);
@@ -88,6 +92,18 @@ async function processSale(request, params) {
     });
   }
 
+  const creditState = await getBillingCreditState(session.shop);
+  if (!creditState.hasCredits) {
+    return json(
+      {
+        ok: false,
+        error:
+          "Your credits are exhausted. Upgrade your plan to continue making product price changes.",
+      },
+      { status: 402 },
+    );
+  }
+
   const claimed = await db.sale.updateMany({
     where: {
       id: sale.id,
@@ -137,6 +153,10 @@ async function processSale(request, params) {
       updateProgress,
     );
     const completedStatus = execution.ok ? SALE_STATUS.COMPLETED : SALE_STATUS.FAILED;
+    const nextCreditState = await consumeBillingCredits(
+      session.shop,
+      execution.updatedVariants || execution.variantUpdates || 0,
+    );
 
     await db.sale.updateMany({
       where: {
@@ -150,6 +170,7 @@ async function processSale(request, params) {
           ...(sale.executionSummary || {}),
           ...execution,
           ok: execution.ok,
+          remainingCredits: nextCreditState.credits,
           status: execution.ok ? "Completed" : "Failed",
           progress: 100,
           processedItems:

@@ -3,6 +3,7 @@ import { json } from "@remix-run/node";
 import {
   Page,
   Layout,
+  Banner,
   Card,
   Icon,
   Text,
@@ -472,9 +473,14 @@ function getBillingPlanSummary(savedPlan, savedCredits) {
       : "";
   const planName = interval ? `${activeTier.name} ${interval}` : activeTier.name;
 
+  const isUnlimited = String(savedCredits).toLowerCase() === "unlimited";
+  const numericCredits = Number(savedCredits);
+
   return {
     planName,
     credits: getFormattedBillingCredits(savedCredits),
+    creditExhausted:
+      !isUnlimited && Number.isFinite(numericCredits) && numericCredits <= 0,
   };
 }
 
@@ -817,6 +823,7 @@ function StatsCard({
   description,
   actionLabel,
   actionLoading = false,
+  actionDisabled = false,
   onAction,
   stats,
 }) {
@@ -832,7 +839,7 @@ function StatsCard({
             onClick={onAction}
             variant="primary"
             loading={actionLoading}
-            disabled={actionLoading}
+            disabled={actionLoading || actionDisabled}
           >
             {actionLabel}
           </Button>
@@ -1008,6 +1015,7 @@ export default function AppIndex() {
   const nextPath = navigation.location?.pathname;
   const [pendingPath, setPendingPath] = useState("");
   const openingPath = nextPath || pendingPath;
+  const creditExhausted = Boolean(billingPlan.creditExhausted);
 
   const openPage = (path) => {
     const target = withShopifyEmbeddedParams(path, location.search);
@@ -1093,6 +1101,19 @@ export default function AppIndex() {
                 />
               </InlineGrid>
             </Box>
+            {creditExhausted ? (
+              <Box paddingBlockStart="400">
+                <Banner
+                  tone="critical"
+                  action={{
+                    content: "Upgrade plan",
+                    url: withShopifyEmbeddedParams("/app/billing", location.search),
+                  }}
+                >
+                  Your credits are exhausted. Upgrade your plan to continue making product price changes.
+                </Banner>
+              </Box>
+            ) : null}
           </Layout.Section>
 
           <Layout.Section variant="oneHalf">
@@ -1102,6 +1123,7 @@ export default function AppIndex() {
               actionLabel="Create task"
               onAction={() => openPage("/app/tasks/new")}
               actionLoading={openingPath === "/app/tasks/new"}
+              actionDisabled={creditExhausted}
               stats={taskStats}
             />
           </Layout.Section>
@@ -1113,6 +1135,7 @@ export default function AppIndex() {
               actionLabel="Create sale"
               onAction={() => openPage("/app/sales/new")}
               actionLoading={openingPath === "/app/sales/new"}
+              actionDisabled={creditExhausted}
               stats={saleStats}
             />
           </Layout.Section>

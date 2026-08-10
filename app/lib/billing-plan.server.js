@@ -138,6 +138,89 @@ export async function ensureBillingCreditsForSavedPlan(shop, plan) {
   return startingCredits;
 }
 
+export async function getBillingCreditState(shop) {
+  if (!shop) {
+    return {
+      hasCredits: false,
+      isUnlimited: false,
+      credits: 0,
+      formattedCredits: "0",
+    };
+  }
+
+  const planSetting = await getSavedBillingPlan(shop);
+  const credits = planSetting?.value
+    ? await ensureBillingCreditsForSavedPlan(shop, planSetting.value)
+    : 0;
+  const isUnlimited = String(credits).toLowerCase() === "unlimited";
+  const numericCredits = Number(credits);
+
+  return {
+    hasCredits: isUnlimited || (Number.isFinite(numericCredits) && numericCredits > 0),
+    isUnlimited,
+    credits: isUnlimited ? "Unlimited" : Math.max(0, Number.isFinite(numericCredits) ? numericCredits : 0),
+    formattedCredits: getFormattedBillingCredits(credits),
+  };
+}
+
+export async function consumeBillingCredits(shop, changeCount) {
+  const amount = Math.max(0, Math.trunc(Number(changeCount) || 0));
+
+  if (!shop || amount <= 0) {
+    return getBillingCreditState(shop);
+  }
+
+  return db.$transaction(async (tx) => {
+    const creditsSetting = await tx.priceEditorSetting.findUnique({
+      where: {
+        shop_key: {
+          shop,
+          key: BILLING_CREDITS_SETTING_KEY,
+        },
+      },
+      select: { value: true },
+    });
+    const currentCredits = creditsSetting?.value ?? 0;
+
+    if (String(currentCredits).toLowerCase() === "unlimited") {
+      return {
+        hasCredits: true,
+        isUnlimited: true,
+        credits: "Unlimited",
+        formattedCredits: "Unlimited",
+        consumed: amount,
+      };
+    }
+
+    const nextCredits = Math.max(0, (Number(currentCredits) || 0) - amount);
+
+    await tx.priceEditorSetting.upsert({
+      where: {
+        shop_key: {
+          shop,
+          key: BILLING_CREDITS_SETTING_KEY,
+        },
+      },
+      create: {
+        shop,
+        key: BILLING_CREDITS_SETTING_KEY,
+        value: nextCredits,
+      },
+      update: {
+        value: nextCredits,
+      },
+    });
+
+    return {
+      hasCredits: nextCredits > 0,
+      isUnlimited: false,
+      credits: nextCredits,
+      formattedCredits: getFormattedBillingCredits(nextCredits),
+      consumed: amount,
+    };
+  });
+}
+
 export function getFormattedBillingCredits(settingValue) {
   return formatPlanCredits(settingValue ?? 0);
 }

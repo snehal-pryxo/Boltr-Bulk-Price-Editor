@@ -5,7 +5,7 @@ import { AppProvider } from "@shopify/shopify-app-remix/react";
 import { NavMenu } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import { syncShopDetails } from "../models/shop.server";
-import { getSavedBillingPlan } from "../lib/billing-plan.server";
+import { getBillingCreditState, getSavedBillingPlan } from "../lib/billing-plan.server";
 import { withShopifyEmbeddedParams } from "../lib/shopify-embedded-url";
 
 export const loader = async ({ request }) => {
@@ -18,6 +18,20 @@ export const loader = async ({ request }) => {
 
     if (!billingPlanSetting?.value) {
       throw redirect(withShopifyEmbeddedParams("/app/billing", url.search, session.shop));
+    }
+
+    if (url.pathname !== "/app") {
+      const creditState = await getBillingCreditState(session.shop);
+
+      if (!creditState.hasCredits) {
+        throw redirect(
+          withShopifyEmbeddedParams(
+            "/app?billing_status=credits_exhausted",
+            url.search,
+            session.shop,
+          ),
+        );
+      }
     }
   }
 

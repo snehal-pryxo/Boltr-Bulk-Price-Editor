@@ -14,6 +14,10 @@ import { DEFAULT_REPORT_SETTINGS } from "../lib/product-reports";
 import { getNextAutoReapplyRunMs } from "../lib/task-auto-reapply";
 import { updateMarketPrices } from "../services/market-pricing.server";
 import { rollbackTask } from "../services/task-rollback.server";
+import {
+  consumeBillingCredits,
+  getBillingCreditState,
+} from "../lib/billing-plan.server";
 
 const AUTO_REAPPLY_INTERVAL_MS = 60 * 60 * 1000;
 const AUTO_REAPPLY_POLL_INTERVAL_MS = 60 * 1000;
@@ -1505,6 +1509,33 @@ async function markAutoReapplyFailed(task, error, startedAt) {
 }
 
 async function runSingleAutoReapplyTask(task) {
+  const creditState = await getBillingCreditState(task.shop);
+  if (!creditState.hasCredits) {
+    const message =
+      "Credits are exhausted. Upgrade your plan to continue making product price changes.";
+    await db.task.update({
+      where: { id: task.id },
+      data: {
+        autoReapply: false,
+        autoReapplyChanges: false,
+        executionSummary: {
+          ...getObjectValue(task.executionSummary),
+          autoReapplyRunning: false,
+          autoReapplyDisabledAt: new Date().toISOString(),
+          autoReapplyError: message,
+          remainingCredits: 0,
+        },
+      },
+    });
+
+    return {
+      taskId: task.id,
+      shop: task.shop,
+      skipped: true,
+      reason: message,
+    };
+  }
+
   const accessToken = await getShopAccessToken(task.shop);
 
   if (!accessToken) {
@@ -1532,10 +1563,14 @@ async function runSingleAutoReapplyTask(task) {
       shop: task.shop,
       autoReapply: true,
     });
+    const nextCreditState = await consumeBillingCredits(
+      task.shop,
+      execution?.updatedVariants || execution?.totalPriceChanges || 0,
+    );
 
     const finishedAt = await markAutoReapplyFinished(
       task,
-      execution,
+      { ...execution, remainingCredits: nextCreditState.credits },
       startedAt,
     );
 
@@ -1639,6 +1674,32 @@ async function runScheduledTaskStart(task) {
     };
   }
 
+  const creditState = await getBillingCreditState(task.shop);
+  if (!creditState.hasCredits) {
+    const message =
+      "Credits are exhausted. Upgrade your plan to continue making product price changes.";
+    await db.task.updateMany({
+      where: { id: task.id, shop: task.shop },
+      data: {
+        status: "Cancelled",
+        scheduleStatus: TASK_SCHEDULE_STATUSES.cancelled,
+        cronError: message,
+        completedAt: new Date(),
+        executionSummary: {
+          ...getObjectValue(task.executionSummary),
+          ok: false,
+          status: "Cancelled",
+          scheduleStatus: TASK_SCHEDULE_STATUSES.cancelled,
+          progress: 100,
+          error: message,
+          remainingCredits: 0,
+        },
+      },
+    });
+
+    return { taskId: task.id, ok: false, error: message };
+  }
+
   const accessToken = await getShopAccessToken(task.shop);
 
   if (!accessToken) {
@@ -1673,6 +1734,10 @@ async function runScheduledTaskStart(task) {
     });
     const finishedAt = new Date();
     const executionOk = execution?.ok !== false;
+    const nextCreditState = await consumeBillingCredits(
+      task.shop,
+      execution?.updatedVariants || execution?.totalPriceChanges || 0,
+    );
 
     await db.task.updateMany({
       where: {
@@ -1700,6 +1765,7 @@ async function runScheduledTaskStart(task) {
         completedAt: executionOk && task.endScheduleEnabled ? null : finishedAt,
         executionSummary: {
           ...execution,
+          remainingCredits: nextCreditState.credits,
           progress: 100,
           status: executionOk ? "Completed" : "Cancelled",
           scheduleStatus:

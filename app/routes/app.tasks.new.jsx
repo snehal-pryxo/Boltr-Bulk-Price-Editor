@@ -39,6 +39,10 @@ import { DEFAULT_REPORT_SETTINGS } from "../lib/product-reports";
 import { getAutoReapplyIntervalConfig } from "../lib/task-auto-reapply";
 import { commitFlashSession, getFlashSession } from "../lib/flash.server";
 import {
+  consumeBillingCredits,
+  getBillingCreditState,
+} from "../lib/billing-plan.server";
+import {
   DISCOUNTED_SKIP_REASONS,
   isVariantDiscounted,
   normalizeDiscountedScope,
@@ -401,6 +405,18 @@ export async function action({ request, params }) {
   if (validationError) {
     return json({ error: validationError }, { status: 400 });
   }
+
+  const creditState = await getBillingCreditState(session.shop);
+
+  if (!data.scheduleEnabled && !creditState.hasCredits) {
+    return json(
+      {
+        error:
+          "Your credits are exhausted. Upgrade your plan to continue making product price changes.",
+      },
+      { status: 402 },
+    );
+  }
   if (
     data.applyChangesTo === "markets" &&
     !(await hasRequiredMarketScopes(admin, session))
@@ -614,6 +630,10 @@ async function runTaskExecution(admin, taskId, data, shop) {
       taskId,
       shop: resolvedShop,
     });
+    const creditState = await consumeBillingCredits(
+      resolvedShop,
+      execution.updatedVariants || execution.totalPriceChanges || 0,
+    );
 
     await db.task.updateMany({
       where: { id: taskId, shop: resolvedShop },
@@ -627,6 +647,7 @@ async function runTaskExecution(admin, taskId, data, shop) {
           execution.totalPriceChanges <= MAX_AUTO_REAPPLY_PRICE_CHANGES,
         executionSummary: {
           ...execution,
+          remainingCredits: creditState.credits,
           progress: 100,
           status: "Completed",
         },
