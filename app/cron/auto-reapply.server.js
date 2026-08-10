@@ -928,7 +928,10 @@ function buildVariantUpdate(variant, taskData) {
   if (nextPrice != null && !moneyValuesEqual(nextPrice, variant.price)) {
     update.variant.price = nextPrice;
   }
-  if (nextCompareAtPrice !== undefined) {
+  if (
+    nextCompareAtPrice !== undefined &&
+    !moneyValuesEqual(nextCompareAtPrice, variant.compareAtPrice)
+  ) {
     update.variant.compareAtPrice = nextCompareAtPrice;
   }
 
