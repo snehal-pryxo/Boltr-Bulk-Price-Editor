@@ -271,13 +271,17 @@ function getRecordChangeCount(record) {
         0,
       )
     : undefined;
-  const directChanges =
-    firstFiniteNumber(summary.totalPriceChanges) ||
-    getLegacyConfiguredTaskChangeCount(record, summary) ||
-    [summary.updatedVariants, summary.updatedInventoryItems].reduce(
-      (sum, value) => sum + Math.max(0, Number(value) || 0),
-      0,
-    );
+  const summaryChanges = firstFiniteNumber(summary.totalPriceChanges);
+  const legacyConfiguredChanges = getLegacyConfiguredTaskChangeCount(record, summary);
+  const fallbackChanges = [summary.updatedVariants, summary.updatedInventoryItems].reduce(
+    (sum, value) => sum + Math.max(0, Number(value) || 0),
+    0,
+  );
+  const directChanges = Math.max(
+    summaryChanges,
+    legacyConfiguredChanges,
+    fallbackChanges,
+  );
   const rollbackChanges =
     firstFiniteNumber(rollback.totalPriceChanges) ||
     Math.max(0, Number(rollback.updatedVariants) || 0);
