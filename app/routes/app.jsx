@@ -1,13 +1,25 @@
+import { redirect } from "@remix-run/node";
 import { Link, Outlet, useLoaderData, useRouteError } from "@remix-run/react";
 import { boundary } from "@shopify/shopify-app-remix/server";
 import { AppProvider } from "@shopify/shopify-app-remix/react";
 import { NavMenu } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import { syncShopDetails } from "../models/shop.server";
+import { getSavedBillingPlan } from "../lib/billing-plan.server";
+import { withShopifyEmbeddedParams } from "../lib/shopify-embedded-url";
 
 export const loader = async ({ request }) => {
   const { admin, session } = await authenticate.admin(request);
   await syncShopDetails({ admin, session });
+  const url = new URL(request.url);
+
+  if (url.pathname !== "/app/billing") {
+    const billingPlanSetting = await getSavedBillingPlan(session.shop);
+
+    if (!billingPlanSetting?.value) {
+      throw redirect(withShopifyEmbeddedParams("/app/billing", url.search, session.shop));
+    }
+  }
 
   return { apiKey: process.env.SHOPIFY_API_KEY || "" };
 };

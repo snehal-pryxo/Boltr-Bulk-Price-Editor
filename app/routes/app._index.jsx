@@ -29,12 +29,14 @@ import {
 import { useEffect, useRef, useState } from "react";
 import db from "../db.server";
 import { authenticate } from "../shopify.server";
-import { PLAN_TIERS } from "../lib/pricing-plans";
+import { findPlanTier, FREE_PLAN_NAME } from "../lib/pricing-plans";
+import {
+  BILLING_CREDITS_SETTING_KEY,
+  BILLING_PLAN_SETTING_KEY,
+  getFormattedBillingCredits,
+} from "../lib/billing-plan.server";
 import { withShopifyEmbeddedParams } from "../lib/shopify-embedded-url";
 import { normalizeSaleStatus, SALE_STATUS } from "../lib/sale-status";
-
-const BILLING_PLAN_SETTING_KEY = "billing.plan";
-const FREE_PLAN_NAME = "Free Plan";
 
 const statsRowStyle = {
   display: "flex",
@@ -459,12 +461,9 @@ function buildOverviewStats(tasks, sales, taskAuditLogs, totalTaskChangesCount) 
   };
 }
 
-function getBillingPlanSummary(savedPlan) {
+function getBillingPlanSummary(savedPlan, savedCredits) {
   const activePlan = String(savedPlan || FREE_PLAN_NAME);
-  const activeTier =
-    PLAN_TIERS.find((tier) =>
-      [tier.name, tier.monthlyPlan, tier.yearlyPlan].includes(activePlan),
-    ) || PLAN_TIERS[0];
+  const activeTier = findPlanTier(activePlan);
   const interval = activePlan.endsWith("Yearly")
     ? "Yearly"
     : activePlan.endsWith("Monthly")
@@ -474,25 +473,15 @@ function getBillingPlanSummary(savedPlan) {
 
   return {
     planName,
-    credits: getPlanCredits(activeTier.priceChangeLimit),
+    credits: getFormattedBillingCredits(savedCredits),
   };
-}
-
-function getPlanCredits(priceChangeLimit) {
-  const limit = String(priceChangeLimit || "");
-
-  if (limit.toLowerCase().includes("unlimited")) {
-    return "Unlimited";
-  }
-
-  return limit.match(/[\d,]+/)?.[0] || limit;
 }
 
 export const loader = async ({ request }) => {
   const { session } = await authenticate.admin(request);
   const { previousStart } = getPeriodBounds();
 
-  const [tasks, sales, taskAuditLogCount, taskAuditLogs, billingPlanSetting] =
+  const [tasks, sales, taskAuditLogCount, taskAuditLogs, billingPlanSetting, billingCreditsSetting] =
     await Promise.all([
     db.task.findMany({
       where: { shop: session.shop },
@@ -522,13 +511,25 @@ export const loader = async ({ request }) => {
       },
       select: { value: true },
     }),
+    db.priceEditorSetting.findUnique({
+      where: {
+        shop_key: {
+          shop: session.shop,
+          key: BILLING_CREDITS_SETTING_KEY,
+        },
+      },
+      select: { value: true },
+    }),
   ]);
 
   return json({
     overviewStats: buildOverviewStats(tasks, sales, taskAuditLogs, taskAuditLogCount),
     taskStats: buildStats(taskStatDefinitions, tasks, taskMatchesStatus),
     saleStats: buildStats(saleStatDefinitions, sales, saleMatchesStatus),
-    billingPlan: getBillingPlanSummary(billingPlanSetting?.value),
+    billingPlan: getBillingPlanSummary(
+      billingPlanSetting?.value,
+      billingCreditsSetting?.value,
+    ),
   });
 };
 

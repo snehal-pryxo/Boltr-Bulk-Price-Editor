@@ -24,11 +24,8 @@ import {
   Text,
 } from "@shopify/polaris";
 import { authenticate } from "../shopify.server";
-import { ALL_PRICING_PLAN_KEYS, PLAN_TIERS } from "../lib/pricing-plans";
-import db from "../db.server";
-
-const FREE_PLAN_NAME = "Free Plan";
-const BILLING_PLAN_SETTING_KEY = "billing.plan";
+import { ALL_PRICING_PLAN_KEYS, FREE_PLAN_NAME, PLAN_TIERS } from "../lib/pricing-plans";
+import { activateBillingPlan, getSavedBillingPlan } from "../lib/billing-plan.server";
 
 export async function loader({ request }) {
   const { billing, session } = await authenticate.admin(request);
@@ -40,9 +37,11 @@ export async function loader({ request }) {
     plans: ALL_PRICING_PLAN_KEYS,
     isTest: billingTestMode,
   });
+  const savedBillingPlan = await getSavedBillingPlan(session.shop);
   const activeSubscription = billingCheck.appSubscriptions?.[0] || null;
   const activePlan = activeSubscription?.name || FREE_PLAN_NAME;
   const hasActivePayment = Boolean(billingCheck.hasActivePayment);
+  const hasSelectedPlan = Boolean(savedBillingPlan?.value);
 
   const billingStatus = getBillingStatus({
     hasBillingReturn,
@@ -51,8 +50,10 @@ export async function loader({ request }) {
     activePlan,
   });
 
-  if (!hasBillingReturn || billingStatus?.verified) {
-    await saveBillingPlan(session.shop, activePlan);
+  if (billingStatus?.verified) {
+    await activateBillingPlan(session.shop, activePlan);
+  } else if (!hasSelectedPlan && hasActivePayment && ALL_PRICING_PLAN_KEYS.includes(activePlan)) {
+    await activateBillingPlan(session.shop, activePlan);
   }
 
   return json({
@@ -60,6 +61,7 @@ export async function loader({ request }) {
     billingStatus,
     billingTestMode,
     hasActivePayment,
+    hasSelectedPlan,
   });
 }
 
@@ -86,7 +88,7 @@ export async function action({ request }) {
         ),
       );
 
-      await saveBillingPlan(session.shop, FREE_PLAN_NAME);
+      await activateBillingPlan(session.shop, FREE_PLAN_NAME);
 
       return redirect("/app?billing_status=free_plan_active");
     } catch (error) {
@@ -198,39 +200,25 @@ function getBillingStatus({
   };
 }
 
-async function saveBillingPlan(shop, plan) {
-  if (!shop || !plan) {
-    return null;
-  }
-
-  return db.priceEditorSetting.upsert({
-    where: {
-      shop_key: {
-        shop,
-        key: BILLING_PLAN_SETTING_KEY,
-      },
-    },
-    create: {
-      shop,
-      key: BILLING_PLAN_SETTING_KEY,
-      value: plan,
-    },
-    update: {
-      value: plan,
-    },
-  });
-}
-
 function getSelectedInterval(searchParams) {
   return searchParams.get("interval") === "yearly" ? "yearly" : "monthly";
 }
 
-function PlanCard({ plan, interval, activePlan, hasActivePayment, submittingPlan }) {
+function PlanCard({
+  plan,
+  interval,
+  activePlan,
+  hasActivePayment,
+  hasSelectedPlan,
+  submittingPlan,
+}) {
   const planKey = interval === "yearly" ? plan.yearlyPlan : plan.monthlyPlan;
   const price = interval === "yearly" ? plan.yearlyPrice : plan.monthlyPrice;
   const intervalLabel = planKey ? (interval === "yearly" ? "/year" : "/month") : "";
   const submittedPlanKey = planKey || "free";
-  const isCurrent = planKey ? activePlan === planKey : !hasActivePayment;
+  const isCurrent = planKey
+    ? activePlan === planKey
+    : hasSelectedPlan && !hasActivePayment;
   const isLoading = submittingPlan === submittedPlanKey;
 
   return (
@@ -329,7 +317,7 @@ function Check({ children }) {
 }
 
 export default function PricingPage() {
-  const { activePlan, billingStatus, billingTestMode, hasActivePayment } =
+  const { activePlan, billingStatus, billingTestMode, hasActivePayment, hasSelectedPlan } =
     useLoaderData();
   const actionData = useActionData();
   const navigate = useNavigate();
@@ -414,6 +402,7 @@ export default function PricingPage() {
                     interval={interval}
                     activePlan={activePlan}
                     hasActivePayment={hasActivePayment}
+                    hasSelectedPlan={hasSelectedPlan}
                     submittingPlan={submittingPlan}
                   />
                 ))}
