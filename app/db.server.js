@@ -7,7 +7,7 @@ function withConnectionLimit(url) {
     const databaseUrl = new URL(url);
 
     if (!databaseUrl.searchParams.has("connection_limit")) {
-      databaseUrl.searchParams.set("connection_limit", "1");
+      databaseUrl.searchParams.set("connection_limit", "10");
     }
 
     if (!databaseUrl.searchParams.has("pool_timeout")) {

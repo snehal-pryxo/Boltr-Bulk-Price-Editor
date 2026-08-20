@@ -1,9 +1,11 @@
+import { json } from "@remix-run/node";
 import {
   Links,
   Meta,
   Outlet,
   Scripts,
   ScrollRestoration,
+  useLoaderData,
 } from "@remix-run/react";
 import { AppProvider } from "@shopify/shopify-app-remix/react";
 import polarisStyles from "@shopify/polaris/build/esm/styles.css?url";
@@ -18,12 +20,19 @@ export const headers = () => ({
   "Vercel-CDN-Cache-Control": "no-store",
 });
 
+export const loader = () =>
+  json({ apiKey: process.env.SHOPIFY_API_KEY || "" });
+
 export default function App() {
+  const { apiKey } = useLoaderData();
+
   return (
     <html>
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
+        {apiKey ? <meta name="shopify-api-key" content={apiKey} /> : null}
+        <script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
         <link rel="preconnect" href="https://cdn.shopify.com/" />
         <link
           rel="stylesheet"
