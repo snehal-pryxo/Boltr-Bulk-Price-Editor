@@ -33,6 +33,17 @@ export default function App() {
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         {apiKey ? <meta name="shopify-api-key" content={apiKey} /> : null}
         <script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try {
+              new PerformanceObserver((list) => {
+                const entries = list.getEntries();
+                const lcp = entries[entries.length - 1];
+                console.log("[LCP]", Math.round(lcp.startTime) + "ms", lcp);
+              }).observe({ type: "largest-contentful-paint", buffered: true });
+            } catch (e) {}`,
+          }}
+        />
         <link rel="preconnect" href="https://cdn.shopify.com/" />
         <link
           rel="stylesheet"

@@ -923,7 +923,7 @@ function RecommendedAppsSection() {
     <Card>
       <BlockStack gap="400">
         <Text as="h2" variant="headingMd">
-          Recommended Our Growth Apps
+          Recommended Our Growth App
         </Text>
 
         <div
