@@ -16,27 +16,40 @@ import {
   Banner,
   Button,
   ButtonGroup,
-  Card,
   Divider,
+  Icon,
   InlineStack,
   Layout,
   Page,
   Text,
 } from "@shopify/polaris";
+import { CheckIcon } from "@shopify/polaris-icons";
 import { authenticate } from "../shopify.server";
 import { ALL_PRICING_PLAN_KEYS, FREE_PLAN_NAME, PLAN_TIERS } from "../lib/pricing-plans";
 import { activateBillingPlan, getSavedBillingPlan } from "../lib/billing-plan.server";
 
-const BILLING_IS_TEST = false;
+// Stores listed in BILLING_TEST_SHOPS (comma-separated, e.g.
+// "my-store.myshopify.com,other-store.myshopify.com") get Shopify test
+// charges: they can activate any paid plan without being billed.
+// Every other store is billed for real.
+function isBillingTestShop(shop) {
+  const testShops = String(process.env.BILLING_TEST_SHOPS || "")
+    .split(",")
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+
+  return testShops.includes(String(shop || "").toLowerCase());
+}
 
 export async function loader({ request }) {
   const { billing, session } = await authenticate.admin(request);
   const url = new URL(request.url);
   const hasBillingReturn = url.searchParams.get("billing_return") === "1";
   const requestedPlan = url.searchParams.get("billing_plan") || "";
+  const billingIsTest = isBillingTestShop(session.shop);
   const billingCheck = await billing.check({
     plans: ALL_PRICING_PLAN_KEYS,
-    isTest: BILLING_IS_TEST,
+    isTest: billingIsTest,
   });
   const savedBillingPlan = await getSavedBillingPlan(session.shop);
   const activeSubscription = billingCheck.appSubscriptions?.[0] || null;
@@ -60,6 +73,7 @@ export async function loader({ request }) {
   return json({
     activePlan,
     billingStatus,
+    billingIsTest,
     hasActivePayment,
     hasSelectedPlan,
   });
@@ -70,19 +84,20 @@ export async function action({ request }) {
   const { billing, session } = await authenticate.admin(request);
   const formData = await request.formData();
   const plan = String(formData.get("plan") || "");
+  const billingIsTest = isBillingTestShop(session.shop);
 
   if (plan === "free") {
     try {
       const billingCheck = await billing.check({
         plans: ALL_PRICING_PLAN_KEYS,
-        isTest: BILLING_IS_TEST,
+        isTest: billingIsTest,
       });
 
       await Promise.all(
         (billingCheck.appSubscriptions || []).map((subscription) =>
           billing.cancel({
             subscriptionId: subscription.id,
-            isTest: BILLING_IS_TEST,
+            isTest: billingIsTest,
             prorate: true,
           }),
         ),
@@ -117,7 +132,7 @@ export async function action({ request }) {
   try {
     return await billing.request({
       plan,
-      isTest: BILLING_IS_TEST,
+      isTest: billingIsTest,
       returnUrl,
     });
   } catch (error) {
@@ -214,15 +229,31 @@ function PlanCard({
   const isLoading = submittingPlan === submittedPlanKey;
 
   return (
-    <Card padding="0">
-      <BlockStack gap="0">
+    <div
+      style={{
+        height: "100%",
+        display: "flex",
+        flexDirection: "column",
+        background: "var(--p-color-bg-surface)",
+        borderRadius: "var(--p-border-radius-300)",
+        boxShadow: "var(--p-shadow-100)",
+        outline: plan.highlight
+          ? "2px solid var(--p-color-border-emphasis)"
+          : "none",
+        overflow: "hidden",
+      }}
+    >
         <Box padding="500">
           <BlockStack gap="400">
-            <InlineStack align="space-between" blockAlign="center">
+            <InlineStack align="space-between" blockAlign="center" gap="200">
               <Text as="h2" variant="headingMd">
                 {plan.name}
               </Text>
-              {isCurrent ? <Badge tone="success">Current</Badge> : null}
+              {isCurrent ? (
+                <Badge tone="success">Current</Badge>
+              ) : plan.highlight ? (
+                <Badge tone="info">{plan.highlight}</Badge>
+              ) : null}
             </InlineStack>
 
             <InlineStack gap="100" blockAlign="end">
@@ -270,9 +301,12 @@ function PlanCard({
 
         <Box padding="500">
           <BlockStack gap="300">
-            <Bullet>Unlimited sales</Bullet>
-            <Bullet>Unlimited tasks</Bullet>
-            <Bullet>{plan.priceChangeLimit}</Bullet>
+            <Text as="h3" variant="headingSm" tone="subdued">
+              Usage
+            </Text>
+            <Feature>Unlimited sales</Feature>
+            <Feature>Unlimited tasks</Feature>
+            <Feature strong>{plan.priceChangeLimit}</Feature>
           </BlockStack>
         </Box>
 
@@ -280,37 +314,39 @@ function PlanCard({
 
         <Box padding="500">
           <BlockStack gap="300">
+            <Text as="h3" variant="headingSm" tone="subdued">
+              Features
+            </Text>
             {plan.features.map((feature) => (
-              <Check key={feature}>{feature}</Check>
+              <Feature key={feature}>{feature}</Feature>
             ))}
           </BlockStack>
         </Box>
-      </BlockStack>
-    </Card>
+    </div>
   );
 }
 
-function Bullet({ children }) {
+function Feature({ children, strong = false }) {
   return (
-    <InlineStack gap="300" blockAlign="start" wrap={false}>
-      <Text as="span">*</Text>
-      <Text as="span">{children}</Text>
-    </InlineStack>
-  );
-}
-
-function Check({ children }) {
-  return (
-    <InlineStack gap="300" blockAlign="start" wrap={false}>
-      <Text as="span">+</Text>
-      <Text as="span">{children}</Text>
+    <InlineStack gap="200" blockAlign="start" wrap={false}>
+      <div style={{ flexShrink: 0 }}>
+        <Icon source={CheckIcon} tone="success" />
+      </div>
+      <Text as="span" fontWeight={strong ? "semibold" : "regular"}>
+        {children}
+      </Text>
     </InlineStack>
   );
 }
 
 export default function PricingPage() {
-  const { activePlan, billingStatus, hasActivePayment, hasSelectedPlan } =
-    useLoaderData();
+  const {
+    activePlan,
+    billingStatus,
+    billingIsTest,
+    hasActivePayment,
+    hasSelectedPlan,
+  } = useLoaderData();
   const actionData = useActionData();
   const navigate = useNavigate();
   const navigation = useNavigation();
@@ -356,6 +392,14 @@ export default function PricingPage() {
                 </Banner>
               ) : null}
 
+              {billingIsTest ? (
+                <InlineStack align="center">
+                  <Badge tone="attention">
+                    Test billing: plans on this store are not charged
+                  </Badge>
+                </InlineStack>
+              ) : null}
+
               <InlineStack align="center">
                 <ButtonGroup variant="segmented">
                   <Button
@@ -376,9 +420,13 @@ export default function PricingPage() {
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
                   gap: 20,
-                  alignItems: "start",
+                  alignItems: "stretch",
+                  width: "100%",
+                  maxWidth: 1040,
+                  margin: "0 auto",
+                  paddingBottom: 80,
                 }}
               >
                 {PLAN_TIERS.map((plan) => (
