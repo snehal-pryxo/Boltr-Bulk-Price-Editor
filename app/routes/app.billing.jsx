@@ -28,16 +28,28 @@ import { authenticate } from "../shopify.server";
 import { ALL_PRICING_PLAN_KEYS, FREE_PLAN_NAME, PLAN_TIERS } from "../lib/pricing-plans";
 import { activateBillingPlan, getSavedBillingPlan } from "../lib/billing-plan.server";
 
-const BILLING_IS_TEST = false;
+// Stores listed in BILLING_TEST_SHOPS (comma-separated, e.g.
+// "my-store.myshopify.com,other-store.myshopify.com") get Shopify test
+// charges: they can activate any paid plan without being billed.
+// Every other store is billed for real.
+function isBillingTestShop(shop) {
+  const testShops = String(process.env.BILLING_TEST_SHOPS || "")
+    .split(",")
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+
+  return testShops.includes(String(shop || "").toLowerCase());
+}
 
 export async function loader({ request }) {
   const { billing, session } = await authenticate.admin(request);
   const url = new URL(request.url);
   const hasBillingReturn = url.searchParams.get("billing_return") === "1";
   const requestedPlan = url.searchParams.get("billing_plan") || "";
+  const billingIsTest = isBillingTestShop(session.shop);
   const billingCheck = await billing.check({
     plans: ALL_PRICING_PLAN_KEYS,
-    isTest: BILLING_IS_TEST,
+    isTest: billingIsTest,
   });
   const savedBillingPlan = await getSavedBillingPlan(session.shop);
   const activeSubscription = billingCheck.appSubscriptions?.[0] || null;
@@ -61,6 +73,7 @@ export async function loader({ request }) {
   return json({
     activePlan,
     billingStatus,
+    billingIsTest,
     hasActivePayment,
     hasSelectedPlan,
   });
@@ -71,19 +84,20 @@ export async function action({ request }) {
   const { billing, session } = await authenticate.admin(request);
   const formData = await request.formData();
   const plan = String(formData.get("plan") || "");
+  const billingIsTest = isBillingTestShop(session.shop);
 
   if (plan === "free") {
     try {
       const billingCheck = await billing.check({
         plans: ALL_PRICING_PLAN_KEYS,
-        isTest: BILLING_IS_TEST,
+        isTest: billingIsTest,
       });
 
       await Promise.all(
         (billingCheck.appSubscriptions || []).map((subscription) =>
           billing.cancel({
             subscriptionId: subscription.id,
-            isTest: BILLING_IS_TEST,
+            isTest: billingIsTest,
             prorate: true,
           }),
         ),
@@ -118,7 +132,7 @@ export async function action({ request }) {
   try {
     return await billing.request({
       plan,
-      isTest: BILLING_IS_TEST,
+      isTest: billingIsTest,
       returnUrl,
     });
   } catch (error) {
@@ -326,8 +340,13 @@ function Feature({ children, strong = false }) {
 }
 
 export default function PricingPage() {
-  const { activePlan, billingStatus, hasActivePayment, hasSelectedPlan } =
-    useLoaderData();
+  const {
+    activePlan,
+    billingStatus,
+    billingIsTest,
+    hasActivePayment,
+    hasSelectedPlan,
+  } = useLoaderData();
   const actionData = useActionData();
   const navigate = useNavigate();
   const navigation = useNavigation();
@@ -371,6 +390,14 @@ export default function PricingPage() {
                 <Banner tone={actionData.ok ? "success" : "critical"}>
                   <Text as="p">{actionData.message}</Text>
                 </Banner>
+              ) : null}
+
+              {billingIsTest ? (
+                <InlineStack align="center">
+                  <Badge tone="attention">
+                    Test billing: plans on this store are not charged
+                  </Badge>
+                </InlineStack>
               ) : null}
 
               <InlineStack align="center">
