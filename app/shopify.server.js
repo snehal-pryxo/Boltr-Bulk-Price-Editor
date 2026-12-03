@@ -39,17 +39,7 @@ const shopify = shopifyApp({
       replacementBehavior: BillingReplacementBehavior.ApplyImmediately,
       lineItems: [
         {
-          amount: 7.99,
-          currencyCode: "USD",
-          interval: BillingInterval.Every30Days,
-        },
-      ],
-    },
-    [PRICING_PLANS.standardMonthly]: {
-      replacementBehavior: BillingReplacementBehavior.ApplyImmediately,
-      lineItems: [
-        {
-          amount: 12.99,
+          amount: 2.99,
           currencyCode: "USD",
           interval: BillingInterval.Every30Days,
         },
@@ -59,7 +49,7 @@ const shopify = shopifyApp({
       replacementBehavior: BillingReplacementBehavior.ApplyImmediately,
       lineItems: [
         {
-          amount: 17.99,
+          amount: 5,
           currencyCode: "USD",
           interval: BillingInterval.Every30Days,
         },
@@ -69,17 +59,7 @@ const shopify = shopifyApp({
       replacementBehavior: BillingReplacementBehavior.ApplyImmediately,
       lineItems: [
         {
-          amount: 79.9,
-          currencyCode: "USD",
-          interval: BillingInterval.Annual,
-        },
-      ],
-    },
-    [PRICING_PLANS.standardYearly]: {
-      replacementBehavior: BillingReplacementBehavior.ApplyImmediately,
-      lineItems: [
-        {
-          amount: 129.9,
+          amount: 29.9,
           currencyCode: "USD",
           interval: BillingInterval.Annual,
         },
@@ -89,7 +69,7 @@ const shopify = shopifyApp({
       replacementBehavior: BillingReplacementBehavior.ApplyImmediately,
       lineItems: [
         {
-          amount: 179.9,
+          amount: 50,
           currencyCode: "USD",
           interval: BillingInterval.Annual,
         },
