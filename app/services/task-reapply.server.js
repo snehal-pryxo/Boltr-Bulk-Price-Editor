@@ -4,6 +4,10 @@ import {
   splitVariantsByDiscountedScope,
 } from "../lib/task-discounted-exclusion";
 import { DEFAULT_REPORT_SETTINGS } from "../lib/product-reports";
+import {
+  consumeBillingCredits,
+  getBillingCreditState,
+} from "../lib/billing-plan.server";
 import { updateMarketPrices } from "./market-pricing.server";
 
 const TASK_VARIANTS_QUERY = `#graphql
@@ -199,6 +203,13 @@ export async function executeAutoReapplyTask(admin, task) {
     throw new Error("Auto re-apply skipped because the task shop is missing.");
   }
 
+  const creditState = await getBillingCreditState(shop);
+  if (!creditState.hasCredits) {
+    throw new Error(
+      "Credits are exhausted. Upgrade your plan to continue making product price changes.",
+    );
+  }
+
   const targetVariants = filterVariantsByProductStatus(
     await loadTargetVariants(admin, task),
     task,
@@ -253,12 +264,17 @@ export async function executeAutoReapplyTask(admin, task) {
     const errors = [...marketResult.errors, ...inventoryResults.errors];
 
     await persistTaskAuditLogs([...auditLogs, ...marketAuditLogs]);
+    const nextCreditState = await consumeBillingCredits(
+      shop,
+      marketResult.totalPriceChanges || 0,
+    );
 
     return {
       ok: errors.length === 0,
       analyzedVariants: variants.length,
       totalPriceChanges: marketResult.totalPriceChanges,
       updatedVariants: marketResult.updatedCount,
+      remainingCredits: nextCreditState.credits,
       updatedInventoryItems: inventoryResults.updatedCount,
       skippedVariants: marketResult.skippedCount,
       errors,
@@ -300,12 +316,19 @@ export async function executeAutoReapplyTask(admin, task) {
   const variantResults = await applyVariantUpdates(admin, productVariantUpdates);
   const inventoryResults = await applyInventoryUpdates(admin, inventoryUpdates);
   await persistTaskAuditLogs(auditLogs);
+  const totalPriceChanges =
+    countVariantUpdateChanges(productVariantUpdates) + inventoryResults.updatedCount;
+  const nextCreditState = await consumeBillingCredits(
+    shop,
+    totalPriceChanges,
+  );
 
   return {
     ok: variantResults.errors.length === 0 && inventoryResults.errors.length === 0,
     analyzedVariants: variants.length,
-    totalPriceChanges: productVariantUpdates.length,
+    totalPriceChanges,
     updatedVariants: variantResults.updatedCount,
+    remainingCredits: nextCreditState.credits,
     updatedInventoryItems: inventoryResults.updatedCount,
     skippedVariants:
       targetVariants.length -
@@ -314,6 +337,15 @@ export async function executeAutoReapplyTask(admin, task) {
       productVariantUpdates.length,
     errors: [...variantResults.errors, ...inventoryResults.errors],
   };
+}
+
+function countVariantUpdateChanges(updates) {
+  return updates.reduce(
+    (sum, update) =>
+      sum +
+      Object.keys(update?.variant || {}).filter((key) => key !== "id").length,
+    0,
+  );
 }
 
 async function shopifyGraphql(admin, query, variables = {}) {

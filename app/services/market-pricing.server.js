@@ -196,6 +196,7 @@ export async function updateMarketPrices({
   const originalVariants = [];
   let updatedCount = 0;
   let skippedCount = 0;
+  let totalPriceChanges = 0;
   let updatedBaseProductPrices = false;
   const priceListCurrencyCache = new Map();
 
@@ -219,6 +220,7 @@ export async function updateMarketPrices({
       updatedBaseProductPrices = true;
       updatedCount += baseResult.updatedCount;
       skippedCount += baseResult.skippedCount;
+      totalPriceChanges += baseResult.totalPriceChanges || 0;
       logs.push(...baseResult.logs);
       originalVariants.push(...baseResult.originalVariants);
       errors.push(...baseResult.errors);
@@ -271,6 +273,8 @@ export async function updateMarketPrices({
           const effectiveNextPrice = nextPrice ?? formatPrice(basePrice);
           let adjustedNextCompareAtPrice = nextCompareAtPrice;
           const compareAtMessages = [];
+          const priceChanged =
+            nextPrice !== undefined && !moneyValuesEqual(nextPrice, basePrice);
           if (
             isInvalidCompareAtPrice(
               adjustedNextCompareAtPrice === undefined
@@ -293,6 +297,9 @@ export async function updateMarketPrices({
             skippedCount += 1;
             continue;
           }
+          const compareAtChanged =
+            adjustedNextCompareAtPrice !== undefined &&
+            !moneyValuesEqual(adjustedNextCompareAtPrice, baseCompareAtPrice);
 
           const priceInput = {
             variantId: variant.id,
@@ -352,13 +359,12 @@ export async function updateMarketPrices({
               market,
               priceListId,
               variant,
-              oldPrice: basePrice,
-              newPrice: priceInput.price.amount,
-              oldCompareAtPrice: baseCompareAtPrice,
-              newCompareAtPrice:
-                priceInput.compareAtPrice === undefined
-                  ? baseCompareAtPrice
-                  : priceInput.compareAtPrice?.amount ?? null,
+              oldPrice: priceChanged ? basePrice : undefined,
+              newPrice: priceChanged ? priceInput.price.amount : undefined,
+              oldCompareAtPrice: compareAtChanged ? baseCompareAtPrice : undefined,
+              newCompareAtPrice: compareAtChanged
+                ? priceInput.compareAtPrice?.amount ?? null
+                : undefined,
               status: "Applied",
               errors: compareAtMessages,
             }),
@@ -377,6 +383,7 @@ export async function updateMarketPrices({
         const verifiedLogs = applyMarketVerificationToLogs(priceListLogs, verification);
         logs.push(...verifiedLogs);
         updatedCount += result.updatedCount;
+        totalPriceChanges += countAppliedMarketLogChanges(verifiedLogs);
         errors.push(...verification.errors);
       } catch (error) {
         const message =
@@ -392,7 +399,7 @@ export async function updateMarketPrices({
     ok: errors.length === 0,
     updatedCount,
     skippedCount,
-    totalPriceChanges: updatedCount,
+    totalPriceChanges,
     originalMarketPrices,
     originalVariants,
     logs,
@@ -495,12 +502,15 @@ async function updateBaseProductPrices({
         market,
         priceListId: null,
         variant,
-        oldPrice: basePrice,
-        newPrice: update.variant.price ?? basePrice,
-        oldCompareAtPrice: baseCompareAtPrice,
+        oldPrice: update.variant.price === undefined ? undefined : basePrice,
+        newPrice: update.variant.price,
+        oldCompareAtPrice:
+          update.variant.compareAtPrice === undefined
+            ? undefined
+            : baseCompareAtPrice,
         newCompareAtPrice:
           update.variant.compareAtPrice === undefined
-            ? baseCompareAtPrice
+            ? undefined
             : update.variant.compareAtPrice,
         status: "Applied",
         errors: compareAtMessages,
@@ -513,6 +523,7 @@ async function updateBaseProductPrices({
   return {
     updatedCount: result.updatedCount,
     skippedCount,
+    totalPriceChanges: result.errors.length ? 0 : countAppliedMarketLogChanges(logs),
     originalVariants,
     logs,
     errors: result.errors,
@@ -893,7 +904,7 @@ function buildMarketLog({
   errors = [],
 }) {
   const changes = [];
-  if (oldPrice !== null || newPrice !== null) {
+  if (oldPrice !== undefined || newPrice !== undefined) {
     changes.push(`Market price: ${formatDisplayValue(oldPrice)} -> ${formatDisplayValue(newPrice)}`);
   }
   if (oldCompareAtPrice !== undefined || newCompareAtPrice !== undefined) {
@@ -928,6 +939,16 @@ function buildMarketLog({
     shopifyErrors: errors,
     createdAt: new Date().toISOString(),
   };
+}
+
+function countAppliedMarketLogChanges(logs = []) {
+  return logs.reduce((sum, log) => {
+    if (String(log?.status || log?.action || "").toLowerCase() !== "applied") {
+      return sum;
+    }
+
+    return sum + Math.max(0, Array.isArray(log?.changes) ? log.changes.length : 0);
+  }, 0);
 }
 
 function markMarketLogsFailed(logs, errors = []) {

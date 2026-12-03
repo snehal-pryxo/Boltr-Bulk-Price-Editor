@@ -45,6 +45,10 @@ import {
   canProcessSale,
   SALE_STATUS,
 } from "../lib/sale-status";
+import {
+  consumeBillingCredits,
+  getBillingCreditState,
+} from "../lib/billing-plan.server";
 import { hasRequiredMarketScopes } from "../lib/shopify-scopes.server";
 import { executeSaleRecord } from "../lib/sales.server";
 
@@ -235,6 +239,17 @@ export async function action({ request, params }) {
     ...data,
     ...executionState,
   };
+  const creditState = await getBillingCreditState(session.shop);
+
+  if (!creditState.hasCredits) {
+    return json(
+      {
+        error:
+          "Your credits are exhausted. Upgrade your plan to continue making product price changes.",
+      },
+      { status: 402 },
+    );
+  }
 
   if (saleId) {
     const result = await db.sale.updateMany({
@@ -393,6 +408,10 @@ async function runSaleExecution(admin, saleId, shop) {
       updateProgress,
     );
     const completedStatus = execution.ok ? SALE_STATUS.COMPLETED : SALE_STATUS.FAILED;
+    const creditState = await consumeBillingCredits(
+      shop,
+      execution.totalPriceChanges || 0,
+    );
 
     await db.sale.updateMany({
       where: {
@@ -406,6 +425,7 @@ async function runSaleExecution(admin, saleId, shop) {
           ...(sale.executionSummary || {}),
           ...execution,
           ok: execution.ok,
+          remainingCredits: creditState.credits,
           status: execution.ok ? "Completed" : "Failed",
           progress: 100,
           processedItems:

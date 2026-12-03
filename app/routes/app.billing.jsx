@@ -25,25 +25,25 @@ import {
 } from "@shopify/polaris";
 import { CheckIcon } from "@shopify/polaris-icons";
 import { authenticate } from "../shopify.server";
-import { ALL_PRICING_PLAN_KEYS, PLAN_TIERS } from "../lib/pricing-plans";
-import db from "../db.server";
+import { ALL_PRICING_PLAN_KEYS, FREE_PLAN_NAME, PLAN_TIERS } from "../lib/pricing-plans";
+import { activateBillingPlan, getSavedBillingPlan } from "../lib/billing-plan.server";
 
-const FREE_PLAN_NAME = "Free Plan";
-const BILLING_PLAN_SETTING_KEY = "billing.plan";
+const BILLING_IS_TEST = false;
 
 export async function loader({ request }) {
   const { billing, session } = await authenticate.admin(request);
   const url = new URL(request.url);
   const hasBillingReturn = url.searchParams.get("billing_return") === "1";
   const requestedPlan = url.searchParams.get("billing_plan") || "";
-  const billingTestMode = isBillingTestMode();
   const billingCheck = await billing.check({
     plans: ALL_PRICING_PLAN_KEYS,
-    isTest: billingTestMode,
+    isTest: BILLING_IS_TEST,
   });
+  const savedBillingPlan = await getSavedBillingPlan(session.shop);
   const activeSubscription = billingCheck.appSubscriptions?.[0] || null;
   const activePlan = activeSubscription?.name || FREE_PLAN_NAME;
   const hasActivePayment = Boolean(billingCheck.hasActivePayment);
+  const hasSelectedPlan = Boolean(savedBillingPlan?.value);
 
   const billingStatus = getBillingStatus({
     hasBillingReturn,
@@ -52,15 +52,17 @@ export async function loader({ request }) {
     activePlan,
   });
 
-  if (!hasBillingReturn || billingStatus?.verified) {
-    await saveBillingPlan(session.shop, activePlan);
+  if (billingStatus?.verified) {
+    await activateBillingPlan(session.shop, activePlan);
+  } else if (!hasSelectedPlan && hasActivePayment && ALL_PRICING_PLAN_KEYS.includes(activePlan)) {
+    await activateBillingPlan(session.shop, activePlan);
   }
 
   return json({
     activePlan,
     billingStatus,
-    billingTestMode,
     hasActivePayment,
+    hasSelectedPlan,
   });
 }
 
@@ -74,20 +76,20 @@ export async function action({ request }) {
     try {
       const billingCheck = await billing.check({
         plans: ALL_PRICING_PLAN_KEYS,
-        isTest: isBillingTestMode(),
+        isTest: BILLING_IS_TEST,
       });
 
       await Promise.all(
         (billingCheck.appSubscriptions || []).map((subscription) =>
           billing.cancel({
             subscriptionId: subscription.id,
-            isTest: isBillingTestMode(),
+            isTest: BILLING_IS_TEST,
             prorate: true,
           }),
         ),
       );
 
-      await saveBillingPlan(session.shop, FREE_PLAN_NAME);
+      await activateBillingPlan(session.shop, FREE_PLAN_NAME);
 
       return redirect("/app?billing_status=free_plan_active");
     } catch (error) {
@@ -116,7 +118,7 @@ export async function action({ request }) {
   try {
     return await billing.request({
       plan,
-      isTest: isBillingTestMode(),
+      isTest: BILLING_IS_TEST,
       returnUrl,
     });
   } catch (error) {
@@ -139,14 +141,6 @@ export async function action({ request }) {
       { status: 500 },
     );
   }
-}
-
-function isBillingTestMode() {
-  if (process.env.SHOPIFY_BILLING_TEST) {
-    return process.env.SHOPIFY_BILLING_TEST !== "false";
-  }
-
-  return true;
 }
 
 function getBillingReturnUrl(shop, plan) {
@@ -199,39 +193,25 @@ function getBillingStatus({
   };
 }
 
-async function saveBillingPlan(shop, plan) {
-  if (!shop || !plan) {
-    return null;
-  }
-
-  return db.priceEditorSetting.upsert({
-    where: {
-      shop_key: {
-        shop,
-        key: BILLING_PLAN_SETTING_KEY,
-      },
-    },
-    create: {
-      shop,
-      key: BILLING_PLAN_SETTING_KEY,
-      value: plan,
-    },
-    update: {
-      value: plan,
-    },
-  });
-}
-
 function getSelectedInterval(searchParams) {
   return searchParams.get("interval") === "yearly" ? "yearly" : "monthly";
 }
 
-function PlanCard({ plan, interval, activePlan, hasActivePayment, submittingPlan }) {
+function PlanCard({
+  plan,
+  interval,
+  activePlan,
+  hasActivePayment,
+  hasSelectedPlan,
+  submittingPlan,
+}) {
   const planKey = interval === "yearly" ? plan.yearlyPlan : plan.monthlyPlan;
   const price = interval === "yearly" ? plan.yearlyPrice : plan.monthlyPrice;
   const intervalLabel = planKey ? (interval === "yearly" ? "/year" : "/month") : "";
   const submittedPlanKey = planKey || "free";
-  const isCurrent = planKey ? activePlan === planKey : !hasActivePayment;
+  const isCurrent = planKey
+    ? activePlan === planKey
+    : hasSelectedPlan && !hasActivePayment;
   const isLoading = submittingPlan === submittedPlanKey;
 
   return (
@@ -346,7 +326,7 @@ function Feature({ children, strong = false }) {
 }
 
 export default function PricingPage() {
-  const { activePlan, billingStatus, billingTestMode, hasActivePayment } =
+  const { activePlan, billingStatus, hasActivePayment, hasSelectedPlan } =
     useLoaderData();
   const actionData = useActionData();
   const navigate = useNavigate();
@@ -377,7 +357,7 @@ export default function PricingPage() {
   return (
     <>
       <TitleBar title="Boltr Bulk Price Editor" />
-      <Page title="Manage your plan" fullWidth>
+      <Page title="Marchants Billing" fullWidth>
         <Layout>
           <Layout.Section>
             <BlockStack gap="600">
@@ -391,12 +371,6 @@ export default function PricingPage() {
                 <Banner tone={actionData.ok ? "success" : "critical"}>
                   <Text as="p">{actionData.message}</Text>
                 </Banner>
-              ) : null}
-
-              {billingTestMode ? (
-                <InlineStack align="center">
-                  <Badge tone="attention">Shopify billing test mode</Badge>
-                </InlineStack>
               ) : null}
 
               <InlineStack align="center">
@@ -435,6 +409,7 @@ export default function PricingPage() {
                     interval={interval}
                     activePlan={activePlan}
                     hasActivePayment={hasActivePayment}
+                    hasSelectedPlan={hasSelectedPlan}
                     submittingPlan={submittingPlan}
                   />
                 ))}

@@ -268,6 +268,7 @@ export async function executeSaleRecord(admin, sale, onProgress = async () => {}
       analyzedVariants: variants.length,
       variantUpdates: marketResult.updatedCount,
       updatedVariants: marketResult.updatedCount,
+      totalPriceChanges: marketResult.totalPriceChanges,
       taggedProducts: 0,
       skippedVariants: marketResult.skippedCount,
       originalVariants: marketResult.originalVariants,
@@ -343,6 +344,7 @@ export async function executeSaleRecord(admin, sale, onProgress = async () => {}
   }, { force: true });
 
   const errors = [...variantResults.errors, ...tagResults.errors];
+  const totalPriceChanges = countSaleVariantUpdateChanges(variantUpdates);
 
   return {
     ok: errors.length === 0,
@@ -351,6 +353,7 @@ export async function executeSaleRecord(admin, sale, onProgress = async () => {}
     analyzedVariants: variants.length,
     variantUpdates: variantUpdates.length,
     updatedVariants: variantResults.updatedCount,
+    totalPriceChanges,
     marketUpdates: 0,
     taggedProducts: tagResults.updatedCount,
     skippedVariants:
@@ -425,6 +428,7 @@ export async function executeSaleConditionChangeRecord(admin, sale, options = {}
       progress: 100,
       analyzedVariants: variants.length,
       addedVariants: marketResult.updatedCount,
+      totalPriceChanges: marketResult.totalPriceChanges,
       removedVariants: 0,
       taggedProducts: 0,
       originalVariants: nextOriginalVariants,
@@ -501,6 +505,7 @@ export async function executeSaleConditionChangeRecord(admin, sale, options = {}
     ...removedTagResults.errors,
   ];
   const removedIds = removedVariantIds;
+  const totalPriceChanges = countSaleVariantUpdateChanges(variantUpdates);
   const nextOriginalVariants = [
     ...existingOriginalVariants.filter((variant) => !removedIds.has(variant?.id)),
     ...addedOriginalVariants,
@@ -515,6 +520,7 @@ export async function executeSaleConditionChangeRecord(admin, sale, options = {}
     progress: 100,
     analyzedVariants: variants.length,
     addedVariants: addedResults.updatedCount,
+    totalPriceChanges,
     removedVariants: removedResults.restoredCount + marketRollback.updatedCount,
     taggedProducts: addedTagResults.updatedCount + removedTagResults.updatedCount,
     originalVariants: nextOriginalVariants,
@@ -598,6 +604,15 @@ export async function endSaleRecord(admin, sale) {
     errors,
     endedAt: new Date().toISOString(),
   };
+}
+
+function countSaleVariantUpdateChanges(updates) {
+  return updates.reduce(
+    (sum, update) =>
+      sum +
+      Object.keys(update?.variant || {}).filter((key) => key !== "id").length,
+    0,
+  );
 }
 
 async function loadSaleMatchingVariants(admin, sale, options = {}) {

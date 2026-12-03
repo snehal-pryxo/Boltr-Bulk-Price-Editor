@@ -3,6 +3,7 @@ import { json } from "@remix-run/node";
 import {
   Page,
   Layout,
+  Banner,
   Card,
   Icon,
   Text,
@@ -29,12 +30,16 @@ import {
 import { useEffect, useRef, useState } from "react";
 import db from "../db.server";
 import { authenticate } from "../shopify.server";
-import { PLAN_TIERS } from "../lib/pricing-plans";
+import { findPlanTier, FREE_PLAN_NAME } from "../lib/pricing-plans";
+import {
+  BILLING_CREDITS_SETTING_KEY,
+  BILLING_PLAN_SETTING_KEY,
+  ensureBillingCreditsForSavedPlan,
+  getFormattedBillingCredits,
+  reconcileBillingCreditsWithTotalChanges,
+} from "../lib/billing-plan.server";
 import { withShopifyEmbeddedParams } from "../lib/shopify-embedded-url";
 import { normalizeSaleStatus, SALE_STATUS } from "../lib/sale-status";
-
-const BILLING_PLAN_SETTING_KEY = "billing.plan";
-const FREE_PLAN_NAME = "Free Plan";
 
 const statsRowStyle = {
   display: "flex",
@@ -266,6 +271,27 @@ function getRecordChangeCount(record) {
         0,
       )
     : undefined;
+  const summaryChanges = firstFiniteNumber(summary.totalPriceChanges);
+  const legacyConfiguredChanges = getLegacyConfiguredTaskChangeCount(record, summary);
+  const fallbackChanges = [summary.updatedVariants, summary.updatedInventoryItems].reduce(
+    (sum, value) => sum + Math.max(0, Number(value) || 0),
+    0,
+  );
+  const directChanges = Math.max(
+    summaryChanges,
+    legacyConfiguredChanges,
+    fallbackChanges,
+  );
+  const rollbackChanges =
+    firstFiniteNumber(rollback.totalPriceChanges) ||
+    Math.max(0, Number(rollback.updatedVariants) || 0);
+  const endedChanges =
+    firstFiniteNumber(ended.totalPriceChanges) ||
+    Math.max(0, Number(ended.updatedVariants) || 0);
+
+  if (directChanges || rollbackChanges || endedChanges) {
+    return directChanges + rollbackChanges + endedChanges;
+  }
 
   return firstFiniteNumber(
     summary.totalPriceChanges,
@@ -281,6 +307,21 @@ function getRecordChangeCount(record) {
     ended.totalPriceChanges,
     logChanges,
   );
+}
+
+function getLegacyConfiguredTaskChangeCount(record, summary) {
+  const updatedVariants = Math.max(0, Number(summary.updatedVariants) || 0);
+  const updatedInventoryItems = Math.max(0, Number(summary.updatedInventoryItems) || 0);
+  const variantFieldCount = [
+    record?.priceChange,
+    record?.compareAtPriceChange,
+  ].filter((change) => Boolean(change?.action)).length;
+
+  if (!updatedVariants && !updatedInventoryItems) {
+    return 0;
+  }
+
+  return updatedVariants * Math.max(1, variantFieldCount) + updatedInventoryItems;
 }
 
 function formatInteger(value) {
@@ -386,7 +427,10 @@ function buildOverviewStats(tasks, sales, taskAuditLogs, totalTaskChangesCount) 
   currentSeriesStart.setHours(0, 0, 0, 0);
   const previousSeriesStart = new Date(previousStart);
   previousSeriesStart.setHours(0, 0, 0, 0);
-  const totalTaskChanges = totalTaskChangesCount ?? taskAuditLogs.length;
+  const totalTaskChanges =
+    tasks.reduce((sum, task) => sum + getRecordChangeCount(task), 0) ||
+    totalTaskChangesCount ||
+    taskAuditLogs.length;
   const totalSaleChanges = sales.reduce(
     (sum, sale) => sum + getRecordChangeCount(sale),
     0,
@@ -459,12 +503,9 @@ function buildOverviewStats(tasks, sales, taskAuditLogs, totalTaskChangesCount) 
   };
 }
 
-function getBillingPlanSummary(savedPlan) {
+function getBillingPlanSummary(savedPlan, savedCredits) {
   const activePlan = String(savedPlan || FREE_PLAN_NAME);
-  const activeTier =
-    PLAN_TIERS.find((tier) =>
-      [tier.name, tier.monthlyPlan, tier.yearlyPlan].includes(activePlan),
-    ) || PLAN_TIERS[0];
+  const activeTier = findPlanTier(activePlan);
   const interval = activePlan.endsWith("Yearly")
     ? "Yearly"
     : activePlan.endsWith("Monthly")
@@ -472,43 +513,45 @@ function getBillingPlanSummary(savedPlan) {
       : "";
   const planName = interval ? `${activeTier.name} ${interval}` : activeTier.name;
 
+  const isUnlimited = String(savedCredits).toLowerCase() === "unlimited";
+  const numericCredits = Number(savedCredits);
+
   return {
     planName,
-    credits: getPlanCredits(activeTier.priceChangeLimit),
+    credits: getFormattedBillingCredits(savedCredits),
+    creditExhausted:
+      !isUnlimited && Number.isFinite(numericCredits) && numericCredits <= 0,
   };
-}
-
-function getPlanCredits(priceChangeLimit) {
-  const limit = String(priceChangeLimit || "");
-
-  if (limit.toLowerCase().includes("unlimited")) {
-    return "Unlimited";
-  }
-
-  return limit.match(/[\d,]+/)?.[0] || limit;
 }
 
 export const loader = async ({ request }) => {
   const { session } = await authenticate.admin(request);
   const { previousStart } = getPeriodBounds();
 
-  const [tasks, sales, taskAuditLogCount, taskAuditLogs, billingPlanSetting] =
+  const [tasks, sales, taskAuditLogCount, taskAuditLogs, billingPlanSetting, billingCreditsSetting] =
     await Promise.all([
     db.task.findMany({
       where: { shop: session.shop },
-      select: { status: true, executionSummary: true, createdAt: true },
+      select: {
+        status: true,
+        executionSummary: true,
+        createdAt: true,
+        priceChange: true,
+        compareAtPriceChange: true,
+        costPerItemChange: true,
+      },
     }),
     db.sale.findMany({
       where: { shop: session.shop },
       select: { status: true, executionSummary: true, createdAt: true },
     }),
     db.taskAuditLog.count({
-      where: { shop: session.shop, action: "applied" },
+      where: { shop: session.shop, action: { not: "Skipped" } },
     }),
     db.taskAuditLog.findMany({
       where: {
         shop: session.shop,
-        action: "applied",
+        action: { not: "Skipped" },
         createdAt: { gte: previousStart },
       },
       select: { createdAt: true },
@@ -522,13 +565,36 @@ export const loader = async ({ request }) => {
       },
       select: { value: true },
     }),
+    db.priceEditorSetting.findUnique({
+      where: {
+        shop_key: {
+          shop: session.shop,
+          key: BILLING_CREDITS_SETTING_KEY,
+        },
+      },
+      select: { value: true },
+    }),
   ]);
 
+  const overviewStats = buildOverviewStats(tasks, sales, taskAuditLogs, taskAuditLogCount);
+  const reconciledCreditState = await reconcileBillingCreditsWithTotalChanges(
+    session.shop,
+    overviewStats.changes,
+  );
+  const billingCredits =
+    billingCreditsSetting?.value ??
+    (billingPlanSetting?.value
+      ? await ensureBillingCreditsForSavedPlan(session.shop, billingPlanSetting.value)
+      : 0);
+
   return json({
-    overviewStats: buildOverviewStats(tasks, sales, taskAuditLogs, taskAuditLogCount),
+    overviewStats,
     taskStats: buildStats(taskStatDefinitions, tasks, taskMatchesStatus),
     saleStats: buildStats(saleStatDefinitions, sales, saleMatchesStatus),
-    billingPlan: getBillingPlanSummary(billingPlanSetting?.value),
+    billingPlan: getBillingPlanSummary(
+      billingPlanSetting?.value,
+      reconciledCreditState.credits ?? billingCredits,
+    ),
   });
 };
 
@@ -809,6 +875,7 @@ function StatsCard({
   description,
   actionLabel,
   actionLoading = false,
+  actionDisabled = false,
   onAction,
   stats,
 }) {
@@ -824,7 +891,7 @@ function StatsCard({
             onClick={onAction}
             variant="primary"
             loading={actionLoading}
-            disabled={actionLoading}
+            disabled={actionLoading || actionDisabled}
           >
             {actionLabel}
           </Button>
@@ -1000,6 +1067,7 @@ export default function AppIndex() {
   const nextPath = navigation.location?.pathname;
   const [pendingPath, setPendingPath] = useState("");
   const openingPath = nextPath || pendingPath;
+  const creditExhausted = Boolean(billingPlan.creditExhausted);
 
   const openPage = (path) => {
     const target = withShopifyEmbeddedParams(path, location.search);
@@ -1085,6 +1153,19 @@ export default function AppIndex() {
                 />
               </InlineGrid>
             </Box>
+            {creditExhausted ? (
+              <Box paddingBlockStart="400">
+                <Banner
+                  tone="critical"
+                  action={{
+                    content: "Upgrade plan",
+                    url: withShopifyEmbeddedParams("/app/billing", location.search),
+                  }}
+                >
+                  Your credits are exhausted. Upgrade your plan to continue making product price changes.
+                </Banner>
+              </Box>
+            ) : null}
           </Layout.Section>
 
           <Layout.Section variant="oneHalf">
@@ -1094,6 +1175,7 @@ export default function AppIndex() {
               actionLabel="Create task"
               onAction={() => openPage("/app/tasks/new")}
               actionLoading={openingPath === "/app/tasks/new"}
+              actionDisabled={creditExhausted}
               stats={taskStats}
             />
           </Layout.Section>
@@ -1105,6 +1187,7 @@ export default function AppIndex() {
               actionLabel="Create sale"
               onAction={() => openPage("/app/sales/new")}
               actionLoading={openingPath === "/app/sales/new"}
+              actionDisabled={creditExhausted}
               stats={saleStats}
             />
           </Layout.Section>

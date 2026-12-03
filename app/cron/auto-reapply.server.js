@@ -14,6 +14,10 @@ import { DEFAULT_REPORT_SETTINGS } from "../lib/product-reports";
 import { getNextAutoReapplyRunMs } from "../lib/task-auto-reapply";
 import { updateMarketPrices } from "../services/market-pricing.server";
 import { rollbackTask } from "../services/task-rollback.server";
+import {
+  consumeBillingCredits,
+  getBillingCreditState,
+} from "../lib/billing-plan.server";
 
 const AUTO_REAPPLY_INTERVAL_MS = 60 * 60 * 1000;
 const AUTO_REAPPLY_POLL_INTERVAL_MS = 60 * 1000;
@@ -451,6 +455,8 @@ async function executeTask(
     );
     const errors = [...variantResults.errors, ...inventoryResults.errors];
     await persistTaskAuditLogs(auditLogs);
+    const totalPriceChanges =
+      countVariantUpdateChanges(productVariantUpdates) + inventoryResults.updatedCount;
 
     return {
       ok: errors.length === 0,
@@ -459,7 +465,7 @@ async function executeTask(
       inventoryUpdates: inventoryUpdates.length,
       updatedVariants: variantResults.updatedCount,
       updatedInventoryItems: inventoryResults.updatedCount,
-      totalPriceChanges: productVariantUpdates.length,
+      totalPriceChanges,
       skippedVariants:
         targetVariants.length - variants.length + variants.length - productVariantUpdates.length,
       skippedProducts: countSkippedProducts(skippedLogs),
@@ -478,6 +484,15 @@ async function executeTask(
       totalPriceChanges: 0,
     };
   }
+}
+
+function countVariantUpdateChanges(updates) {
+  return updates.reduce(
+    (sum, update) =>
+      sum +
+      Object.keys(update?.variant || {}).filter((key) => key !== "id").length,
+    0,
+  );
 }
 
 function countProductUpdateSteps(updates) {
@@ -913,7 +928,10 @@ function buildVariantUpdate(variant, taskData) {
   if (nextPrice != null && !moneyValuesEqual(nextPrice, variant.price)) {
     update.variant.price = nextPrice;
   }
-  if (nextCompareAtPrice !== undefined) {
+  if (
+    nextCompareAtPrice !== undefined &&
+    !moneyValuesEqual(nextCompareAtPrice, variant.compareAtPrice)
+  ) {
     update.variant.compareAtPrice = nextCompareAtPrice;
   }
 
@@ -1505,6 +1523,33 @@ async function markAutoReapplyFailed(task, error, startedAt) {
 }
 
 async function runSingleAutoReapplyTask(task) {
+  const creditState = await getBillingCreditState(task.shop);
+  if (!creditState.hasCredits) {
+    const message =
+      "Credits are exhausted. Upgrade your plan to continue making product price changes.";
+    await db.task.update({
+      where: { id: task.id },
+      data: {
+        autoReapply: false,
+        autoReapplyChanges: false,
+        executionSummary: {
+          ...getObjectValue(task.executionSummary),
+          autoReapplyRunning: false,
+          autoReapplyDisabledAt: new Date().toISOString(),
+          autoReapplyError: message,
+          remainingCredits: 0,
+        },
+      },
+    });
+
+    return {
+      taskId: task.id,
+      shop: task.shop,
+      skipped: true,
+      reason: message,
+    };
+  }
+
   const accessToken = await getShopAccessToken(task.shop);
 
   if (!accessToken) {
@@ -1532,10 +1577,14 @@ async function runSingleAutoReapplyTask(task) {
       shop: task.shop,
       autoReapply: true,
     });
+    const nextCreditState = await consumeBillingCredits(
+      task.shop,
+      execution?.totalPriceChanges || 0,
+    );
 
     const finishedAt = await markAutoReapplyFinished(
       task,
-      execution,
+      { ...execution, remainingCredits: nextCreditState.credits },
       startedAt,
     );
 
@@ -1639,6 +1688,32 @@ async function runScheduledTaskStart(task) {
     };
   }
 
+  const creditState = await getBillingCreditState(task.shop);
+  if (!creditState.hasCredits) {
+    const message =
+      "Credits are exhausted. Upgrade your plan to continue making product price changes.";
+    await db.task.updateMany({
+      where: { id: task.id, shop: task.shop },
+      data: {
+        status: "Cancelled",
+        scheduleStatus: TASK_SCHEDULE_STATUSES.cancelled,
+        cronError: message,
+        completedAt: new Date(),
+        executionSummary: {
+          ...getObjectValue(task.executionSummary),
+          ok: false,
+          status: "Cancelled",
+          scheduleStatus: TASK_SCHEDULE_STATUSES.cancelled,
+          progress: 100,
+          error: message,
+          remainingCredits: 0,
+        },
+      },
+    });
+
+    return { taskId: task.id, ok: false, error: message };
+  }
+
   const accessToken = await getShopAccessToken(task.shop);
 
   if (!accessToken) {
@@ -1673,6 +1748,10 @@ async function runScheduledTaskStart(task) {
     });
     const finishedAt = new Date();
     const executionOk = execution?.ok !== false;
+    const nextCreditState = await consumeBillingCredits(
+      task.shop,
+      execution?.totalPriceChanges || 0,
+    );
 
     await db.task.updateMany({
       where: {
@@ -1700,6 +1779,7 @@ async function runScheduledTaskStart(task) {
         completedAt: executionOk && task.endScheduleEnabled ? null : finishedAt,
         executionSummary: {
           ...execution,
+          remainingCredits: nextCreditState.credits,
           progress: 100,
           status: executionOk ? "Completed" : "Cancelled",
           scheduleStatus:

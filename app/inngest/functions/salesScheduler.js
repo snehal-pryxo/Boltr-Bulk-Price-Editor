@@ -8,6 +8,10 @@ import {
 import { SALE_STATUS } from "../../lib/sale-status";
 import { DEFAULT_REPORT_SETTINGS } from "../../lib/product-reports";
 import { getNextAutoReapplyRunMs } from "../../lib/task-auto-reapply";
+import {
+  consumeBillingCredits,
+  getBillingCreditState,
+} from "../../lib/billing-plan.server";
 import { inngest } from "../client";
 
 const SALES_CRON_BATCH_SIZE = 20;
@@ -278,8 +282,39 @@ async function activateSale(sale) {
       };
     }
 
+    const creditState = await getBillingCreditState(sale.shop);
+    if (!creditState.hasCredits) {
+      const message =
+        "Credits are exhausted. Upgrade your plan to continue making product price changes.";
+      await db.sale.updateMany({
+        where: {
+          id: sale.id,
+          shop: sale.shop,
+          status: SALE_STATUS.APPLYING,
+        },
+        data: {
+          status: SALE_STATUS.FAILED,
+          executionSummary: {
+            ...(sale.executionSummary || {}),
+            ok: false,
+            progress: 100,
+            status: "Failed",
+            error: message,
+            remainingCredits: 0,
+          },
+          completedAt: new Date(),
+        },
+      });
+
+      return { ok: false, saleId: sale.id, action: "activate", error: message };
+    }
+
     const { admin } = await unauthenticated.admin(sale.shop);
     const executionSummary = await executeSaleRecord(admin, sale);
+    const nextCreditState = await consumeBillingCredits(
+      sale.shop,
+      executionSummary.totalPriceChanges || 0,
+    );
 
     await db.sale.updateMany({
       where: {
@@ -291,6 +326,7 @@ async function activateSale(sale) {
         status: executionSummary.ok ? SALE_STATUS.COMPLETED : SALE_STATUS.FAILED,
         executionSummary: {
           ...executionSummary,
+          remainingCredits: nextCreditState.credits,
           progress: 100,
           status: executionSummary.ok ? "Completed" : "Failed",
         },
@@ -464,6 +500,33 @@ async function trackSaleCondition(sale, dueActions = null) {
       };
     }
 
+    const creditState = await getBillingCreditState(sale.shop);
+    if (!creditState.hasCredits) {
+      const message =
+        "Credits are exhausted. Upgrade your plan to continue making product price changes.";
+      await db.sale.updateMany({
+        where: {
+          id: sale.id,
+          shop: sale.shop,
+          status: SALE_STATUS.CHECKING_CHANGES,
+        },
+        data: {
+          status: normalizeSchedulerActiveStatus(sale.status),
+          executionSummary: {
+            ...(sale.executionSummary || {}),
+            progress: 100,
+            trackConditionLastResult: {
+              ok: false,
+              errors: [message],
+            },
+            remainingCredits: 0,
+          },
+        },
+      });
+
+      return { ok: false, saleId: sale.id, action: "track_condition", error: message };
+    }
+
     const { admin } = await unauthenticated.admin(sale.shop);
     const tracked = await executeSaleConditionChangeRecord(admin, sale, {
       reapplyExisting: Boolean(resolvedDueActions.autoReapplyDue),
@@ -485,6 +548,7 @@ async function trackSaleCondition(sale, dueActions = null) {
         ok: tracked.ok,
         analyzedVariants: tracked.analyzedVariants,
         addedVariants: tracked.addedVariants,
+        totalPriceChanges: tracked.totalPriceChanges || 0,
         removedVariants: tracked.removedVariants,
         taggedProducts: tracked.taggedProducts,
         errors: tracked.errors,
@@ -494,6 +558,11 @@ async function trackSaleCondition(sale, dueActions = null) {
         ...(tracked.logs || []),
       ],
     };
+    const nextCreditState = await consumeBillingCredits(
+      sale.shop,
+      tracked.totalPriceChanges || 0,
+    );
+    nextExecutionSummary.remainingCredits = nextCreditState.credits;
 
     if (resolvedDueActions.trackConditionDue) {
       nextConfiguration.track_condition_changes_last_run_at = now;
